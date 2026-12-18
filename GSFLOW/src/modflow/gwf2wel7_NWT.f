@@ -568,7 +568,7 @@ C     ------------------------------------------------------------------
       DOUBLE PRECISION RATIN,RATOUT,QQ,QSAVE,FMIN
       double precision Qp,Hh,Ttop,Bbot,dQp
       real Q
-      INTEGER Iunitnwt, iw1, NWELLSTEMP
+      INTEGER Iunitnwt, iw1, NWELLSTEMP, NBUDWEL
       DATA TEXT /'           WELLS'/
 C     ------------------------------------------------------------------
       CALL SGWF2WEL7PNT(IGRID)
@@ -593,8 +593,11 @@ C2-----IF CELL-BY-CELL FLOWS WILL BE SAVED AS A LIST, WRITE HEADER.
       IF(IBD.EQ.2) THEN
          NAUX=NWELVL-5
          IF(IAUXSV.EQ.0) NAUX=0
+C        Match the actual loop count for table-driven wells; keep zero lists.
+         NBUDWEL=NWELLS
+         IF(NWELLS.GT.0) NBUDWEL=NWELLSTEMP
          CALL UBDSV4(KSTP,KPER,TEXT,NAUX,WELAUX,IWELCB,NCOL,NROW,NLAY,
-     1          NWELLS,IOUT,DELT,PERTIM,TOTIM,IBOUND)
+     1          NBUDWEL,IOUT,DELT,PERTIM,TOTIM,IBOUND)
       END IF
 C
 C3------CLEAR THE BUFFER.

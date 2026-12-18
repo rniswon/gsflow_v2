@@ -409,13 +409,24 @@ subroutine GWF2UZF1BD(Kkstp, Kkper, Iunitlak, Iunitsfr, Igrid)
     end do
     call UBUDSV(Kkstp, Kkper, textrch, abs(IUZFCB1), BUFF, NCOL, NROW, &
                 NLAY, IOUT)
+    ! CBC signs are positive into groundwater, negative for extraction.
     BUFF = 0.0
     do n = 1, nuzf
-      if (landflag(n) /= 1) cycle
       ic = cell_ic(n)
       ir = cell_ir(n)
       k = cell_k(n)
-      BUFF(ic, ir, k) = SEEPOUT(ic, ir)
+      if (IBOUND(ic, ir, k) == 0) cycle
+      BUFF(ic, ir, k) = -real(cell_gwet(n))
+    end do
+    call UBUDSV(Kkstp, Kkper, textet, abs(IUZFCB1), BUFF, NCOL, NROW, &
+                NLAY, IOUT)
+    BUFF = 0.0
+    do n = 1, nuzf
+      ic = cell_ic(n)
+      ir = cell_ir(n)
+      k = cell_k(n)
+      if (IBOUND(ic, ir, k) == 0) cycle
+      BUFF(ic, ir, k) = -real(surfseep(n))
     end do
     call UBUDSV(Kkstp, Kkper, textexfl, abs(IUZFCB1), BUFF, NCOL, NROW, &
                 NLAY, IOUT)
