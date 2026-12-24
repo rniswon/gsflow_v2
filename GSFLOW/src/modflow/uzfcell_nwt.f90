@@ -80,7 +80,60 @@ module UZFCELL
   double precision, allocatable :: uzth_et(:), uzdp_et(:)
   double precision, allocatable :: uzfl_et(:), uzsp_et(:)
 
+  ! Only reset-state formulations may reuse routed waves. advance, setwaves,
+  ! setdata and committing solves invalidate the starting-state generation.
+  integer, parameter :: ROUTE_KEY_SIZE = 25
+  logical, allocatable :: route_valid(:)
+  double precision, allocatable :: route_key(:, :), route_result(:, :)
+  logical, save :: route_reuse_enabled = .true.
+  integer(kind=8), save :: route_reuse_hits = 0, route_evaluations = 0
+
 contains
+
+  subroutine allocate_route_reuse(n)
+    integer, intent(in) :: n
+    allocate(route_valid(n), route_key(ROUTE_KEY_SIZE,n), route_result(4,n))
+    route_valid = .false.
+    route_reuse_hits = 0
+    route_evaluations = 0
+  end subroutine allocate_route_reuse
+
+  subroutine release_route_reuse()
+    character(len=1024) :: path
+    integer :: status, unit
+    if (.not. allocated(route_valid)) return
+    call get_environment_variable('GSFLOW_REUSE_REPORT', path, status=status)
+    if (status == 0 .and. len_trim(path) > 0) then
+      open(newunit=unit, file=trim(path), status='unknown', position='append')
+      write(unit,'(A,I0,A,I0)') 'UZF routed evaluations=',route_evaluations, &
+                              ' exact reuse hits=',route_reuse_hits
+      close(unit)
+    end if
+    deallocate(route_valid, route_key, route_result)
+  end subroutine release_route_reuse
+
+  subroutine route_input_key(icell, ietflag, key)
+    integer, intent(in) :: icell, ietflag
+    double precision, intent(out) :: key(ROUTE_KEY_SIZE)
+    ! Compare exact effective routing inputs, not raw heads or tolerances.
+    ! The starting wave arrays are immutable between generation invalidations.
+    key = DZERO
+    key(1:12) = [dble(DELT), dble(ITMUNI), dble(ietflag), surflux(icell), &
+                 watab(icell), watabold(icell), celtop(icell), celbot(icell), &
+                 thtr(icell), thts(icell), eps(icell), vks(icell)]
+    ! ET-off and shallow-root branches never read the remaining ET inputs.
+    ! Do not inspect unused/uninitialized ET properties just to form a key.
+    if (ietflag > 0) then
+      key(13:15) = [pet(icell), extdp(icell), extdpuz(icell)]
+      if (extdpuz(icell) >= DEM7) then
+        key(16) = extwc(icell)
+        key(19) = rootact(icell)
+        if (ietflag == 2) key(17:18) = [ha(icell), hroot(icell)]
+      end if
+    end if
+    key(20:25) = [dble(ntrail(icell)), dble(nwav(icell)), DZERO, &
+                  thti(icell), uzfarea(icell), dble(nwavst(icell))]
+  end subroutine route_input_key
 
   subroutine sSCurve(x, range, dydx, y)
     double precision, intent(in) :: x
@@ -367,6 +420,7 @@ contains
     integer, intent(in) :: loc_ivertcon
     !
     ! -- set the values for uzf cell icell
+    if (allocated(route_valid)) route_valid(icell) = .false.
     landflag(icell) = loc_landflag
     ivertcon(icell) = loc_ivertcon
     surfdep(icell) = loc_surfdep
@@ -629,6 +683,7 @@ contains
     !
     ! -- set variables
     surfseep(icell) = DZERO
+    if (allocated(route_valid)) route_valid(icell) = .false.
   end subroutine advance
 
 
@@ -664,9 +719,15 @@ contains
     double precision :: deriv2
     double precision :: fmrise
     double precision :: dtime
+    double precision :: route_inputs(ROUTE_KEY_SIZE)
+    logical :: reused, waves_saved, routed_result
     !
     ! -- NWT stores the time-step length as default real.
     dtime = dble(DELT)
+    reused = .false.
+    waves_saved = .false.
+    routed_result = .false.
+    if (.not. reset_state .and. allocated(route_valid)) route_valid(icell) = .false.
     ! -- initialize variables
     totfluxtot = DZERO
     fmrise = DZERO
@@ -692,10 +753,8 @@ contains
     deriv2 = DZERO
     derivfinf = DZERO
     !
-    ! -- save wave states for resetting after iteration.
-    if (reset_state) then
-      call wave_shift(1, 0, 1, icell, 0, 1, nwavst(icell), 1)
-    end if
+    ! Save wave states only when routing will actually modify them.
+    ! Exact reuse and steady/saturated formulations need no wave copies.
     !
     if (watab(icell) > celtop(icell)) watab(icell) = celtop(icell)
     !
@@ -724,9 +783,30 @@ contains
     if (watabold(icell) - test < -DEM15) test = watabold(icell)
     if (celtop(icell) - test > DEM15) then
       if (issflag == 0) then
-        call routewaves(totfluxtot, dtime, ietflag, icell, ierr)
-        if (ierr > 0) return
-        call uz_rise(icell, totfluxtot, fmrise)
+        if (reset_state .and. route_reuse_enabled) then
+          call route_input_key(icell, ietflag, route_inputs)
+          if (route_valid(icell)) reused = all(route_inputs == route_key(:,icell))
+        end if
+        if (reused) then
+          totfluxtot = route_result(1,icell)
+          fmrise = route_result(2,icell)
+          etact(icell) = route_result(3,icell)
+          route_reuse_hits = route_reuse_hits + 1
+        else
+          if (reset_state) then
+            call wave_shift(1, 0, 1, icell, 0, 1, nwavst(icell), 1)
+            waves_saved = .true.
+          end if
+          call routewaves(totfluxtot, dtime, ietflag, icell, ierr)
+          if (ierr > 0) return
+          call uz_rise(icell, totfluxtot, fmrise)
+          if (reset_state .and. route_reuse_enabled) then
+            route_key(:,icell) = route_inputs
+            route_result(:,icell) = [totfluxtot, fmrise, etact(icell), get_wcnew(icell)]
+            route_valid(icell) = .true.
+          end if
+        end if
+        routed_result = reset_state .and. route_reuse_enabled
         totflux(icell) = totfluxtot
         call freeze_rech(icell, jbelow, fmrise, dtime)
       else
@@ -766,11 +846,15 @@ contains
     !
     ! -- Assign water content prior to resetting waves
     if (present(watercontent)) then
-      watercontent = get_wcnew(icell)
+      if (routed_result) then
+        watercontent = route_result(4,icell)
+      else
+        watercontent = get_wcnew(icell)
+      end if
     end if
     !
     ! -- reset waves to previous state for next iteration
-    if (reset_state) then
+    if (waves_saved) then
       call wave_shift(0, 1, icell, 1, 0, 1, nwav_iter, 1)
     end if
   end subroutine solve
@@ -976,6 +1060,7 @@ contains
     double precision :: thick
     !
     ! -- initialize
+    if (allocated(route_valid)) route_valid(icell) = .false.
     totflux(icell) = DZERO
     nwavst(icell) = 1
     uzdpst(:, icell) = DZERO
@@ -1025,6 +1110,7 @@ contains
     integer :: idelt, iwav, ik
     !
     ! -- initialize
+    route_evaluations = route_evaluations + 1
     totflux(icell) = DZERO
     etact(icell) = DZERO
     thick = celtop(icell) - watab(icell)

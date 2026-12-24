@@ -15,6 +15,7 @@ contains
 
   subroutine uzf_nwt_release_cells()
     use UZFCELL
+    call release_route_reuse()
     if (allocated(cell_ic)) deallocate(cell_ic, cell_ir, cell_k)
     if (allocated(thtr)) deallocate(thtr, thts, thti, eps)
     if (allocated(extwc)) deallocate(extwc, ha, hroot, rootact, etact)
@@ -45,6 +46,7 @@ contains
   subroutine uzf_nwt_allocate_cells(n, nw)
     use UZFCELL
     integer, intent(in) :: n, nw
+    call allocate_route_reuse(n)
     allocate(cell_ic(n), cell_ir(n), cell_k(n))
     allocate(thtr(n), thts(n), thti(n), eps(n))
     allocate(extwc(n), ha(n), hroot(n), rootact(n), etact(n))

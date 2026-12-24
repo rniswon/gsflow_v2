@@ -104,4 +104,90 @@ C        INTEGER,SAVE,                 POINTER:: NFLOWTYPE          !edm
         REAL,                 DIMENSION(:),  POINTER:: ACTUAL
       END TYPE
       TYPE(GWFSFRTYPE), SAVE:: GWFSFRDAT(10)
+C     Ordered adjacency lists are private to each supported MODFLOW grid.
+      TYPE SFR_CONNECTION_TYPE
+        INTEGER, ALLOCATABLE :: OUTSEG(:), DIVSEG(:)
+        INTEGER, ALLOCATABLE :: TRIBPTR(:), TRIBIDX(:)
+        INTEGER, ALLOCATABLE :: DIVPTR(:), DIVIDX(:)
+        INTEGER(KIND=8) :: BUILDS=0, VISITS=0, SCAN_ENTRIES=0
+      END TYPE
+      TYPE(SFR_CONNECTION_TYPE), SAVE :: SFR_CONNECTIONS(10)
+      CONTAINS
+
+      SUBROUTINE SFR_CLEAR_CONNECTIONS(IGRID)
+      INTEGER, INTENT(IN) :: IGRID
+      INTEGER UNIT, STATUS
+      CHARACTER(LEN=1024) PATH
+      ASSOCIATE(C => SFR_CONNECTIONS(IGRID))
+      IF (.NOT.ALLOCATED(C%OUTSEG)) RETURN
+      CALL GET_ENVIRONMENT_VARIABLE('GSFLOW_REUSE_REPORT',PATH,
+     +                              STATUS=STATUS)
+      IF (STATUS.EQ.0.AND.LEN_TRIM(PATH).GT.0) THEN
+        OPEN(NEWUNIT=UNIT,FILE=TRIM(PATH),STATUS='UNKNOWN',
+     +       POSITION='APPEND')
+        WRITE(UNIT,'(A,I0,A,I0,A,I0,A,I0)') 'SFR grid=',IGRID,
+     +      ' builds=',C%BUILDS,' connection visits=',C%VISITS,
+     +      ' equivalent full-scan entries=',C%SCAN_ENTRIES
+        CLOSE(UNIT)
+      END IF
+      DEALLOCATE(C%OUTSEG,C%DIVSEG,C%TRIBPTR,C%TRIBIDX,
+     +           C%DIVPTR,C%DIVIDX)
+      END ASSOCIATE
+      END SUBROUTINE SFR_CLEAR_CONNECTIONS
+
+      SUBROUTINE SFR_ENSURE_CONNECTIONS(IGRID)
+      INTEGER, INTENT(IN) :: IGRID
+      INTEGER I, DEST
+      INTEGER, ALLOCATABLE :: TP(:), DP(:)
+      ASSOCIATE(C => SFR_CONNECTIONS(IGRID))
+C     Exact O(NSS) comparison also catches topology changes by callers.
+C     Do not depend on first-iteration counters or stress-period numbers.
+      IF (ALLOCATED(C%OUTSEG)) THEN
+        IF (SIZE(C%OUTSEG).EQ.NSS) THEN
+          IF (ALL(C%OUTSEG.EQ.IOTSG(1:NSS)).AND.
+     +        ALL(C%DIVSEG.EQ.IDIVAR(1,1:NSS))) RETURN
+        END IF
+        CALL SFR_CLEAR_CONNECTIONS(IGRID)
+      END IF
+      ALLOCATE(C%OUTSEG(NSS),C%DIVSEG(NSS),
+     +         C%TRIBPTR(NSS+1),C%TRIBIDX(NSS),
+     +         C%DIVPTR(NSS+1),C%DIVIDX(NSS),TP(NSS),DP(NSS))
+      C%OUTSEG=IOTSG(1:NSS)
+      C%DIVSEG=IDIVAR(1,1:NSS)
+      C%TRIBPTR=0
+      C%DIVPTR=0
+      DO I=1,NSS
+        DEST=C%OUTSEG(I)
+        IF (DEST.GE.1.AND.DEST.LE.NSS)
+     +    C%TRIBPTR(DEST+1)=C%TRIBPTR(DEST+1)+1
+C       The original diversion scan starts at segment 2.
+        DEST=C%DIVSEG(I)
+        IF (I.GE.2.AND.DEST.GE.1.AND.DEST.LE.NSS)
+     +    C%DIVPTR(DEST+1)=C%DIVPTR(DEST+1)+1
+      END DO
+      C%TRIBPTR(1)=1
+      C%DIVPTR(1)=1
+      DO I=1,NSS
+        C%TRIBPTR(I+1)=C%TRIBPTR(I+1)+C%TRIBPTR(I)
+        C%DIVPTR(I+1)=C%DIVPTR(I+1)+C%DIVPTR(I)
+      END DO
+      TP=C%TRIBPTR(1:NSS)
+      DP=C%DIVPTR(1:NSS)
+C     Ascending insertion preserves floating-point summation and priority.
+      DO I=1,NSS
+        DEST=C%OUTSEG(I)
+        IF (DEST.GE.1.AND.DEST.LE.NSS) THEN
+          C%TRIBIDX(TP(DEST))=I
+          TP(DEST)=TP(DEST)+1
+        END IF
+        DEST=C%DIVSEG(I)
+        IF (I.GE.2.AND.DEST.GE.1.AND.DEST.LE.NSS) THEN
+          C%DIVIDX(DP(DEST))=I
+          DP(DEST)=DP(DEST)+1
+        END IF
+      END DO
+      C%BUILDS=C%BUILDS+1
+      DEALLOCATE(TP,DP)
+      END ASSOCIATE
+      END SUBROUTINE SFR_ENSURE_CONNECTIONS
       END MODULE GWFSFRMODULE

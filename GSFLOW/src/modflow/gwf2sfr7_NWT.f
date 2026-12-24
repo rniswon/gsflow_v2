@@ -2166,6 +2166,7 @@ C     -----------------------------------------------------------------
      +     stgon, strlen, roughch, roughbnk, widthch, deltinc, qlat, 
 !     +     fltest, Transient_bd
      +     fltest, Transient_bd  !CJM
+      INTEGER iconn
       INTEGER i, ibflg, ic, icalc, idivseg, iflg, iic, iic2, iic3, iic4,
      +        il, ilay, iprior, iprndpth, iprvsg, ir, istsg, itot,itrib,
      +        itstr, iwidthcheck, kerp, kss, l, lk, ll, nstrpts, nreach,
@@ -2184,6 +2185,7 @@ C
 C
 C1------RETURN IF NO STREAMS (NSTRM<=0).
       IF ( NSTRM.LE.0 ) RETURN
+      CALL SFR_ENSURE_CONNECTIONS(Igrid)
       maxwav = NSFRSETS*NSTRAIL
 C
 C2------THERE ARE STREAMS.  INITIALIZE SEGMENT INFLOWS AND OUTFLOWS
@@ -2364,16 +2366,22 @@ C
 C14-----COMPUTE ONE OR MORE DIVERSIONS FROM UPSTREAM SEGMENT.
 Crgn&dep   revised computation of diversions and added subroutine
             IF( istsg.GT.1 )THEN
-              DO kss = 2, NSS
+              SFR_CONNECTIONS(IGRID)%SCAN_ENTRIES =
+     +          SFR_CONNECTIONS(IGRID)%SCAN_ENTRIES + MAX(0,NSS-1)
+              SFR_CONNECTIONS(IGRID)%VISITS =
+     +          SFR_CONNECTIONS(IGRID)%VISITS +
+     +          SFR_CONNECTIONS(IGRID)%DIVPTR(istsg) -
+     +          SFR_CONNECTIONS(IGRID)%DIVPTR(istsg-1)
+              DO iconn = SFR_CONNECTIONS(IGRID)%DIVPTR(istsg-1),
+     +                   SFR_CONNECTIONS(IGRID)%DIVPTR(istsg)-1
+                kss = SFR_CONNECTIONS(IGRID)%DIVIDX(iconn)
                 upflw = SGOTFLW(istsg-1)
                 idivseg = kss
-                IF( IDIVAR(1,kss).EQ.istsg-1 ) THEN
-                   dvrsn = SEG(2,idivseg)
-                   iprior = IDIVAR(2,kss)
-                  CALL GWF2SFR7DIVERS(iprior, upflw, dvrsn)
-                  DVRSFLW(kss) = dvrsn
-                  SGOTFLW(istsg-1) = SGOTFLW(istsg-1) - dvrsn
-                END IF
+                dvrsn = SEG(2,idivseg)
+                iprior = IDIVAR(2,kss)
+                CALL GWF2SFR7DIVERS(iprior, upflw, dvrsn)
+                DVRSFLW(kss) = dvrsn
+                SGOTFLW(istsg-1) = SGOTFLW(istsg-1) - dvrsn
               END DO
 C
 C20-----SET FLOW INTO DIVERSION IF SEGMENT IS DIVERSION.
@@ -2385,11 +2393,17 @@ C
 C21-----SUM TRIBUTARY OUTFLOW AND USE AS INFLOW INTO DOWNSTREAM SEGMENT.
             IF ( istsg.GE.1 .AND. ISEG(3, istsg).EQ.7 ) THEN
               flowin = 0.0D0
-              DO itrib = 1, NSS
-                IF ( istsg.EQ.IOTSG(itrib) ) THEN
-                  trbflw = SGOTFLW(itrib)
-                  flowin = flowin + trbflw
-                END IF
+              SFR_CONNECTIONS(IGRID)%SCAN_ENTRIES =
+     +          SFR_CONNECTIONS(IGRID)%SCAN_ENTRIES + NSS
+              SFR_CONNECTIONS(IGRID)%VISITS =
+     +          SFR_CONNECTIONS(IGRID)%VISITS +
+     +          SFR_CONNECTIONS(IGRID)%TRIBPTR(istsg+1) -
+     +          SFR_CONNECTIONS(IGRID)%TRIBPTR(istsg)
+              DO iconn = SFR_CONNECTIONS(IGRID)%TRIBPTR(istsg),
+     +                   SFR_CONNECTIONS(IGRID)%TRIBPTR(istsg+1)-1
+                itrib = SFR_CONNECTIONS(IGRID)%TRIBIDX(iconn)
+                trbflw = SGOTFLW(itrib)
+                flowin = flowin + trbflw
               END DO
               flowin = flowin + SEG(2, istsg)
               IF ( flowin.LT.-NEARZERO ) THEN
@@ -8702,6 +8716,7 @@ C     ARGUMENTS
 C     ------------------------------------------------------------------
       INTEGER IGRID
 C     ------------------------------------------------------------------
+      CALL SFR_CLEAR_CONNECTIONS(IGRID)
       DEALLOCATE (GWFSFRDAT(IGRID)%NSS)
       DEALLOCATE (GWFSFRDAT(IGRID)%NSTRM)
       DEALLOCATE (GWFSFRDAT(IGRID)%NSFRPAR)

@@ -821,7 +821,11 @@
         Pk_ice = SNGL( Pkwater_equiv )
         Freeh2o = Pk_ice * Freeh2o_cap
         Pk_depth = Pkwater_equiv / DBLE( Den_init )
-        Pk_den = SNGL( Pkwater_equiv/Pk_depth )
+        ! Empty snow has zero density; do not evaluate 0/0 with FPE checks.
+        DO j = 1, SIZE(Pk_depth)
+          Pk_den(j) = 0.0
+          IF ( Pk_depth(j)>0.0D0 ) Pk_den(j) = SNGL( Pkwater_equiv(j)/Pk_depth(j) )
+        ENDDO
       ENDIF
 
       IF ( Init_vars_from_file>0 ) RETURN
