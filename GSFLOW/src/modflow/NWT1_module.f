@@ -64,6 +64,23 @@
         INTEGER, DIMENSION(:, :, :), POINTER :: Icell
       END TYPE GWFNWTTYPE                                               
       TYPE (GWFNWTTYPE) , SAVE::Gwfnwtdat(10)                           
+      CONTAINS
+! A stalled line search must refresh the Newton direction, not exhaust
+! MAXBACKITER by repeatedly damping an ineffective correction. This is
+! not a convergence test: head and flux tolerances still apply in FM.
+      PURE LOGICAL FUNCTION NWT_BACKTRACK_STALLED(Nback, Residual,
+     +                           Previous_residual, Head_step, Head_tol)
+      INTEGER, INTENT(IN) :: Nback
+      DOUBLE PRECISION, INTENT(IN) :: Residual, Previous_residual,
+     +                               Head_step, Head_tol
+      DOUBLE PRECISION Roundoff
+      NWT_BACKTRACK_STALLED = .FALSE.
+      IF ( Nback.LE.0 ) RETURN
+      Roundoff = 8.0D0*EPSILON(Residual)*
+     +           MAX(ABS(Residual),ABS(Previous_residual),TINY(Residual))
+      NWT_BACKTRACK_STALLED = ABS(Head_step).LE.Head_tol .OR.
+     +                       Residual.GE.Previous_residual-Roundoff
+      END FUNCTION NWT_BACKTRACK_STALLED
       END MODULE GWFNWTMODULE 
 !
 !

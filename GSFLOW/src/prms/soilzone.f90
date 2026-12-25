@@ -74,134 +74,6 @@
       REAL, SAVE, ALLOCATABLE :: Ssr2gw_rate(:), Ssr2gw_exp(:)
       REAL, SAVE, ALLOCATABLE :: Soil2gw_max(:)
       REAL, SAVE, ALLOCATABLE :: Lake_evap_adj(:, :)
-! Exact gravity-kernel memoization, one entry per HRU. PRMS still executes
-! its HRU/cascade loop and every coupling/mapping/convergence call normally.
-! Input and output slots use the immutable GVR -> HRU mapping.
-      INTEGER, PARAMETER :: GRAV_KEY_SIZE=12
-      LOGICAL, SAVE :: Grav_reuse_enabled=.TRUE.
-      INTEGER, ALLOCATABLE, SAVE :: Grav_step(:), Grav_flags(:,:), Grav_key(:,:)
-      INTEGER, ALLOCATABLE, SAVE :: Grav_state_key(:,:)
-      INTEGER(KIND=8), ALLOCATABLE, SAVE :: Grav_fraction_key(:)
-      REAL, ALLOCATABLE, SAVE :: Grav_result(:,:), Grav_cell_result(:,:)
-      DOUBLE PRECISION, ALLOCATABLE, SAVE :: Grav_gwin_result(:)
-      INTEGER(KIND=8), SAVE :: Grav_evaluations=0, Grav_reuse_hits=0
-      INTEGER(KIND=8), SAVE :: Grav_cells_evaluated=0, Grav_cells_reused=0
-      INTEGER(KIND=8), SAVE :: Grav_backtrack_cells_reused=0
-      CONTAINS
-
-      SUBROUTINE grav_reuse_reset(report)
-      LOGICAL, INTENT(IN) :: report
-      CHARACTER(LEN=1024) :: path
-      INTEGER :: status, unit
-      IF (report) THEN
-        CALL GET_ENVIRONMENT_VARIABLE('GSFLOW_REUSE_REPORT',path,status=status)
-        IF (status==0.AND.LEN_TRIM(path)>0) THEN
-          OPEN(NEWUNIT=unit,FILE=TRIM(path),STATUS='UNKNOWN',POSITION='APPEND')
-          WRITE(unit,'(A,I0,A,I0,A,I0,A,I0,A,I0)') 'PRMS gravity evaluations=',Grav_evaluations, &
-            ' exact reuse hits=',Grav_reuse_hits,' reservoir evaluations=',Grav_cells_evaluated, &
-            ' reservoir reuses=',Grav_cells_reused,' backtracking reservoir reuses=',Grav_backtrack_cells_reused
-          CLOSE(unit)
-        ENDIF
-      ENDIF
-      IF (ALLOCATED(Grav_step)) DEALLOCATE(Grav_step,Grav_flags,Grav_key,Grav_state_key, &
-             Grav_fraction_key,Grav_result,Grav_cell_result,Grav_gwin_result)
-      Grav_evaluations=0
-      Grav_reuse_hits=0
-      Grav_cells_evaluated=0
-      Grav_cells_reused=0
-      Grav_backtrack_cells_reused=0
-      Grav_reuse_enabled=.TRUE.
-      CALL GET_ENVIRONMENT_VARIABLE('GSFLOW_DISABLE_PRMS_REUSE',path,status=status)
-      IF (status==0) THEN
-        IF (TRIM(path)=='1'.OR.TRIM(path)=='true'.OR.TRIM(path)=='TRUE') Grav_reuse_enabled=.FALSE.
-      ENDIF
-      END SUBROUTINE grav_reuse_reset
-
-      LOGICAL FUNCTION grav_reuse_begin(ihru,step,key,flags,values,gwin)
-      USE PRMS_FLOWVARS, ONLY: Gravity_stor_res
-      INTEGER, INTENT(IN) :: ihru, step, flags(3)
-      REAL, INTENT(IN) :: key(GRAV_KEY_SIZE)
-      REAL, INTENT(OUT) :: values(7)
-      DOUBLE PRECISION, INTENT(OUT) :: gwin
-      INTEGER :: i, j, n
-      LOGICAL :: identical
-      grav_reuse_begin=.FALSE.
-      IF (ALLOCATED(Grav_step)) THEN
-        IF (SIZE(Grav_step)/=SIZE(Hru_gvr_count).OR.SIZE(Grav_state_key,2)/=SIZE(Gw2sm_grav)) &
-          CALL grav_reuse_reset(.FALSE.)
-      ENDIF
-      IF (.NOT.ALLOCATED(Grav_step)) THEN
-        n=SIZE(Hru_gvr_count)
-        ALLOCATE(Grav_step(n),Grav_flags(3,n),Grav_key(GRAV_KEY_SIZE,n), &
-                 Grav_result(7,n),Grav_gwin_result(n))
-        n=SIZE(Gw2sm_grav)
-        ALLOCATE(Grav_state_key(3,n),Grav_fraction_key(n),Grav_cell_result(3,n))
-        Grav_step=-1
-      ENDIF
-      identical=Grav_step(ihru)==step
-      IF (identical) identical=ALL(Grav_flags(:,ihru)==flags)
-      IF (identical) THEN
-        DO i=1,GRAV_KEY_SIZE
-          IF (TRANSFER(key(i),0)/=Grav_key(i,ihru)) THEN
-            identical=.FALSE.
-            EXIT
-          ENDIF
-        ENDDO
-      ENDIF
-      IF (identical) THEN
-        DO j=1,Hru_gvr_count(ihru)
-          i=Hru_gvr_index(j,ihru)
-          IF (TRANSFER(Gw2sm_grav(i),0)/=Grav_state_key(1,i).OR. &
-              TRANSFER(Gravity_stor_res(i),0)/=Grav_state_key(2,i).OR. &
-              TRANSFER(Sm2gw_grav(i),0)/=Grav_state_key(3,i).OR. &
-              TRANSFER(Gvr_hru_pct_adjusted(i),0_8)/=Grav_fraction_key(i)) THEN
-            identical=.FALSE.
-            EXIT
-          ENDIF
-        ENDDO
-      ENDIF
-      IF (identical) THEN
-        values=Grav_result(:,ihru)
-        gwin=Grav_gwin_result(ihru)
-        DO j=1,Hru_gvr_count(ihru)
-          i=Hru_gvr_index(j,ihru)
-          Gravity_stor_res(i)=Grav_cell_result(1,i)
-          Sm2gw_grav(i)=Grav_cell_result(2,i)
-          IF (ALLOCATED(Grav_uz_depth)) Grav_uz_depth(i)=Grav_cell_result(3,i)
-        ENDDO
-        grav_reuse_begin=.TRUE.
-        RETURN
-      ENDIF
-! Mark pending entries invalid until the full kernel completes successfully.
-      Grav_step(ihru)=-1
-      Grav_flags(:,ihru)=flags
-      DO i=1,GRAV_KEY_SIZE
-        Grav_key(i,ihru)=TRANSFER(key(i),0)
-      ENDDO
-      DO j=1,Hru_gvr_count(ihru)
-        i=Hru_gvr_index(j,ihru)
-        Grav_state_key(:,i)=[TRANSFER(Gw2sm_grav(i),0),TRANSFER(Gravity_stor_res(i),0),TRANSFER(Sm2gw_grav(i),0)]
-        Grav_fraction_key(i)=TRANSFER(Gvr_hru_pct_adjusted(i),0_8)
-      ENDDO
-      END FUNCTION grav_reuse_begin
-
-      SUBROUTINE grav_reuse_commit(ihru,step,values,gwin)
-      USE PRMS_FLOWVARS, ONLY: Gravity_stor_res
-      INTEGER, INTENT(IN) :: ihru, step
-      REAL, INTENT(IN) :: values(7)
-      DOUBLE PRECISION, INTENT(IN) :: gwin
-      INTEGER :: i, j
-      Grav_result(:,ihru)=values
-      Grav_gwin_result(ihru)=gwin
-      DO j=1,Hru_gvr_count(ihru)
-        i=Hru_gvr_index(j,ihru)
-        Grav_cell_result(1,i)=Gravity_stor_res(i)
-        Grav_cell_result(2,i)=Sm2gw_grav(i)
-        Grav_cell_result(3,i)=0.0
-        IF (ALLOCATED(Grav_uz_depth)) Grav_cell_result(3,i)=Grav_uz_depth(i)
-      ENDDO
-      Grav_step(ihru)=step
-      END SUBROUTINE grav_reuse_commit
       END MODULE PRMS_SOILZONE
 
 !***********************************************************************
@@ -210,7 +82,6 @@
       INTEGER FUNCTION soilzone()
       USE PRMS_CONSTANTS, ONLY: RUN, DECL, INIT, CLEAN, ACTIVE, OFF, READ_INIT, SAVE_INIT
       USE PRMS_MODULE, ONLY: Process_flag, Save_vars_to_file, Init_vars_from_file
-      USE PRMS_SOILZONE, ONLY: grav_reuse_reset
       IMPLICIT NONE
 ! Functions
       INTEGER, EXTERNAL :: szdecl, szinit, szrun
@@ -221,15 +92,12 @@
       IF ( Process_flag==RUN ) THEN
         soilzone = szrun()
       ELSEIF ( Process_flag==DECL ) THEN
-        CALL grav_reuse_reset(.FALSE.)
         soilzone = szdecl()
       ELSEIF ( Process_flag==INIT ) THEN
-        CALL grav_reuse_reset(.FALSE.)
         IF ( Init_vars_from_file>OFF ) CALL soilzone_restart(READ_INIT)
         soilzone = szinit()
       ELSEIF ( Process_flag==CLEAN ) THEN
         IF ( Save_vars_to_file==ACTIVE ) CALL soilzone_restart(SAVE_INIT)
-        CALL grav_reuse_reset(.TRUE.)
       ENDIF
 
       END FUNCTION soilzone
@@ -1774,14 +1642,10 @@
      &           Slow_flow, Slow_stor, Gvr2sm, Soil_to_gw, Gwin, Compute_lateral, &
      &           Density, Saturation, Pref_storage, Dunnian_grav)
       USE PRMS_CONSTANTS, ONLY: DEBUG_less, ACTIVE, CLOSEZERO
-      USE PRMS_MODULE, ONLY: Dprst_flag, Print_debug, Timestep
-      USE GLOBAL, ONLY: IUNIT
-      USE GWFNWTMODULE, ONLY: Nwt_backtrack_count => II
+      USE PRMS_MODULE, ONLY: Dprst_flag, Print_debug
       USE PRMS_FLOWVARS, ONLY: Gravity_stor_res
       USE PRMS_SOILZONE, ONLY: Sm2gw_grav, Hru_gvr_count, Hru_gvr_index, &
-     &    Gw2sm_grav, Gvr_hru_pct_adjusted, Grav_uz_depth, Grav_reuse_enabled, &
-     &    GRAV_KEY_SIZE, grav_reuse_begin, grav_reuse_commit, Grav_evaluations, &
-     &    Grav_reuse_hits, Grav_cells_evaluated, Grav_cells_reused, Grav_backtrack_cells_reused
+     &    Gw2sm_grav, Gvr_hru_pct_adjusted, Grav_uz_depth
       USE PRMS_SRUNOFF, ONLY: Dprst_seep_hru
       IMPLICIT NONE
 ! Functions
@@ -1796,9 +1660,7 @@
       REAL, INTENT(OUT) :: Ssr_to_gw, Slow_stor, Slow_flow, Gvr2pfr, Gvr2sm
       DOUBLE PRECISION, INTENT(OUT) :: Gwin
 ! Local Variables
-      INTEGER :: j, igvr, reuse_flags(3)
-      REAL :: reuse_key(GRAV_KEY_SIZE), reuse_values(7), seep_input
-      LOGICAL :: reused
+      INTEGER :: j, igvr
       REAL :: perc, slowflow, extra_water, gvrin_actual, depth, input, pref_transfer
       DOUBLE PRECISION :: topfr, slflow, togw, slowstor, frac, ordinary_total
 !***********************************************************************
@@ -1810,33 +1672,6 @@
 ! change slow to interflow
 ! in init, set an array dimensioned by nhrucell to vks*mfl_to_inch
 
-      reused=.FALSE.
-      IF (Grav_reuse_enabled) THEN
-        seep_input=0.0
-        IF (Dprst_flag==1) seep_input=SNGL(Dprst_seep_hru(Ihru))
-        reuse_key=[Capacity,Slowcoef_lin,Slowcoef_sq,Ssr2gw_rate,Ssr2gw_exp,Gvr_maxin, &
-                   Pref_flow_thrsh,Soil_to_gw,Density,Saturation,Pref_storage,seep_input]
-        reuse_flags=[Compute_lateral,Dprst_flag,MERGE(1,0,ALLOCATED(Grav_uz_depth))]
-        reused=grav_reuse_begin(Ihru,Timestep,reuse_key,reuse_flags,reuse_values,Gwin)
-      ENDIF
-      IF (reused) THEN
-        Capacity=reuse_values(1)
-        Gvr2pfr=reuse_values(2)
-        Ssr_to_gw=reuse_values(3)
-        Slow_flow=reuse_values(4)
-        Slow_stor=reuse_values(5)
-        Gvr2sm=reuse_values(6)
-        Dunnian_grav=reuse_values(7)
-        Grav_reuse_hits=Grav_reuse_hits+1
-        Grav_cells_reused=Grav_cells_reused+Hru_gvr_count(Ihru)
-        IF (IUNIT(63)>0) THEN
-          IF (Nwt_backtrack_count>0) Grav_backtrack_cells_reused= &
-              Grav_backtrack_cells_reused+Hru_gvr_count(Ihru)
-        ENDIF
-        GOTO 90
-      ENDIF
-      Grav_evaluations=Grav_evaluations+1
-      Grav_cells_evaluated=Grav_cells_evaluated+Hru_gvr_count(Ihru)
       Gwin = 0.0D0
       Gvr2sm = 0.0
       topfr = 0.0D0
@@ -1908,9 +1743,6 @@
       Slow_flow = SNGL( slflow )
       Ssr_to_gw = SNGL( togw )
       Slow_stor = SNGL( slowstor )
-      IF (Grav_reuse_enabled) CALL grav_reuse_commit(Ihru,Timestep, &
-          [Capacity,Gvr2pfr,Ssr_to_gw,Slow_flow,Slow_stor,Gvr2sm,Dunnian_grav],Gwin)
-   90 CONTINUE
       IF ( Slow_stor>MAX(0.0, Saturation-Pref_storage) ) THEN
         IF ( Print_debug>DEBUG_less .AND. Compute_lateral==ACTIVE ) &
      &       PRINT *, 'slow_stor > saturation capacity', Slow_stor, Saturation-Pref_storage, ' HRU:', Ihru

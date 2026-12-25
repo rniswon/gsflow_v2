@@ -512,6 +512,8 @@ c     USE LMGMODULE
       INTRINSIC :: MIN
 ! Local Variables
       INTEGER :: retval, KITER, iss, iprt, I !, II, IBDRET
+      INTEGER :: Solver_iters_before
+      LOGICAL :: Szcomputed
 !      INTEGER :: IC1, IC2, IR1, IR2, IL1, IL2, IDIR
 !      REAL :: BUDPERC
 !***********************************************************************
@@ -630,6 +632,7 @@ C7C2----ITERATIVELY FORMULATE AND SOLVE THE FLOW EQUATIONS.
 !          DO 30 KITER = 1, MXITER
            KITER = 0
            ITREAL2 = 0
+           Maxgziter = 0
 !           IF ( IUNIT(63).GT.0 ) ITREAL = 0
            ITREAL = 0
 C
@@ -639,6 +642,8 @@ C0----Plug in MODSIM values before PRMS-MODFLOW iterations
            ENDIF
 C
            DO WHILE (ITREAL2.LT.MXITER)
+            Solver_iters_before = ITREAL2
+            Szcomputed = .FALSE.
             KITER = KITER + 1
             KKITER = KITER
             IF ( IUNIT(63).EQ.0 ) THEN
@@ -712,8 +717,7 @@ C7C2A---FORMULATE THE FINITE DIFFERENCE EQUATIONS.
               IF ( activeHRU_inactiveCELL_flag == ACTIVE )
      &             CALL gwflow_inactive_cell()
               retval = gsflow_prms2mf()
-              Sziters = Sziters + 1
-              Maxgziter = KKITER
+              Szcomputed = .TRUE.
               IF ( KKITER==Mxsziter ) Szcheck = OFF ! stop calling PRMS in iteration loop
             ELSEIF ( iss==0 ) THEN
               IF ( KKITER==Mxsziter+1 ) Stopcount = Stopcount + 1
@@ -842,7 +846,14 @@ C-------ENSURE CONVERGENCE OF SWR - BASEFLOW CHANGES LESS THAN TOLF - JDH
               IF ( activeHRU_inactiveCELL_flag == ACTIVE )
      &             CALL gwflow_inactive_cell()
               retval = gsflow_prms2mf()
+              Szcomputed = .TRUE.
             END IF
+! Report coupled SZ iterations only when the solver advances, not retries.
+            IF ( Szcomputed .AND.
+     &           ITREAL2>Solver_iters_before ) THEN
+              Sziters = Sziters + 1
+              Maxgziter = Maxgziter + 1
+            ENDIF
 C
 C7C2C---IF CONVERGENCE CRITERION HAS BEEN MET STOP ITERATING.
 C
@@ -1129,20 +1140,23 @@ C
       IF(IUNIT(52).NE.0) CALL GWF2MNW17OT(IGRID)
 
       IF ( gsflag==ACTIVE ) THEN
-        II = MIN(ITDIM, Maxgziter)
-        Iter_cnt(II) = Iter_cnt(II) + 1
+        IF ( Maxgziter>0 ) THEN
+          II = MIN(ITDIM, Maxgziter)
+          Iter_cnt(II) = Iter_cnt(II) + 1
+        ENDIF
         IF ( Maxgziter.GT.Max_sziters ) Max_sziters = Maxgziter
+!       ITREAL2 counts solver iterations; KKITER also includes backtracks.
         II = MIN(ITDIM, ITREAL2)
         Mfiter_cnt(II) = Mfiter_cnt(II) + 1
         Iterations = Iterations + ITREAL2
-        IF ( KKITER.GT.Max_iters ) Max_iters = ITREAL2
+        IF ( ITREAL2.GT.Max_iters ) Max_iters = ITREAL2
         IF ( Print_debug>DEBUG_less ) THEN
           IF ( Nowday.EQ.1 ) THEN
             PRINT 9002, Nowyear, Nowmonth, Nowday, KKPER, KKSTP,
-     &                  Timestep, KKITER, Maxgziter
-          ELSEIF ( KKITER.GT.75 ) THEN
+     &                  Timestep, ITREAL2, Maxgziter
+          ELSEIF ( ITREAL2.GT.75 ) THEN
             PRINT 9002, Nowyear, Nowmonth, Nowday, KKPER, KKSTP,
-     &                  Timestep, KKITER, Maxgziter
+     &                  Timestep, ITREAL2, Maxgziter
           ENDIF
         ENDIF
       ENDIF
@@ -1284,7 +1298,7 @@ C
         IF ( Stopcount>0 ) PRINT 9005, Stopcount
         IF ( Print_debug>DEBUG_less ) THEN
           PRINT 9003, 'MF iteration distribution:', Mfiter_cnt
-          PRINT 9007, 'SZ computation distribution:', Iter_cnt
+          PRINT 9007, 'SZ iteration distribution:', Iter_cnt
         ENDIF
         WRITE(Gsf_unt,9001) Timestep, Convfail_cnt, Iterations, Sziters,
      &            FLOAT(Iterations)/FLOAT(Timestep),
@@ -1292,7 +1306,7 @@ C
         IF ( Stopcount>0 ) WRITE(Gsf_unt,9005) Stopcount
         IF ( Print_debug>DEBUG_less ) THEN
           WRITE(Gsf_unt,9003) 'MF iteration distribution:', Mfiter_cnt
-          WRITE(Gsf_unt,9007) 'SZ computation distribution:', Iter_cnt
+          WRITE(Gsf_unt,9007) 'SZ iteration distribution:', Iter_cnt
         ENDIF
       ENDIF
 
@@ -1694,6 +1708,7 @@ C
 !***********************************************************************
       SUBROUTINE SET_STRESS_DATES(AFR, Diversions, Idivert, 
      &    EXCHANGE, DELTAVOL, LAKEVOL,Nsegshold, Nlakeshold, agDemand)
+      USE GSFMODFLOW, ONLY: ITREAL2
       USE PRMS_CONSTANTS, ONLY: DEBUG_less, MODFLOW,
      &    ERROR_restart, ERROR_time, MODSIM_MODFLOW
       USE PRMS_MODULE, ONLY: Init_vars_from_file, Kkiter, Model,
@@ -1772,9 +1787,9 @@ C
  !           TOTIM = plen !RGN 9/4/2018 TOTIM needs to stay in MF time units
             TOTIM = PERLEN(i)  !RGN 9/4/2018 TOTIM needs to stay in MF time units
             IF ( ICNVG==0 ) THEN
-              PRINT 222, KKITER
+              PRINT 222, ITREAL2
             ELSE
-              PRINT 223, KKITER
+              PRINT 223, ITREAL2
             ENDIF
           ELSE ! call OC as SS is skipped
             CALL GWF2BAS7OC(1,1,1,IUNIT(12),IGRID)  !assumes only SP1 can be SS

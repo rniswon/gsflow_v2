@@ -955,8 +955,13 @@ C-------STRAIGHT LINE WITH PARABOLIC SMOOTHING
         Ibt = 1
         IF ( BTRACK.EQ.0 .OR. II.GE.Numtrack ) Ibt = 0
         IF ( RMS1.LT.Btol*rmsave .OR. Kkiter.EQ.1 ) Ibt = 0
-        IF ( II.GT.0 .AND. RMS1.GT.RMS2 ) Ibt = 0
         IF ( agconverge == 0 ) Ibt = 0
+        IF ( Ibt.NE.0 ) THEN
+          IF ( NWT_BACKTRACK_STALLED(II,RMS1,RMS2,Fhead,Tol) ) THEN
+            Ibt = 0
+            IF ( IPRNWT.GT.0 ) WRITE(IOUT,9004) II,Fhead,RMS1
+          END IF
+        END IF
         IF ( Ibt.EQ.0 ) THEN
           II = 0
           jj = 1
@@ -1163,6 +1168,9 @@ C--Update heads.
      +        2x,I6,1x,I4,3X,I2,1X,4(2X,E20.10))
  9002 FORMAT (5X,I6,12X,I6,6X,I6,8X,I6,1x,I4,3X,I3,3X,E20.10,
      +        2x,I6,1x,I4,3X,I2,3X,2(2X,E20.10))
+ 9004 FORMAT (1X,'NWT: ending stalled backtracking after ',I0,
+     +        ' retries; recomputing Newton step. Head step=',ES12.4,
+     +        ', residual=',ES12.4)
  9003 FORMAT (/4x,'------------------------------------------------',/
      +        7x,'NWT REQUIRED     ',i8,' OUTER ITERATIONS ',/
      +        7x,'AND A TOTAL OF   ',i8,' INNER ITERATIONS.',/
